@@ -242,6 +242,19 @@ enum Planner {
     private static func finishReminder(_ rid: String, positive: Bool) {
         guard let ri = store.reminderIndex(rid) else { return }
         if positive {
+            // 전날 확인한 일정은 끝내지 않고, 당일 아침 8시부터 다시 판단한다 (당일 알림은 따로 간다)
+            if let eventAt = store.reminders[ri].eventAt, Date() < Calendar.current.startOfDay(for: eventAt) {
+                let morning = Calendar.current.date(bySettingHour: windowStartHour, minute: 0, second: 0, of: eventAt) ?? eventAt
+                cancel(rid, kinds: [.explore, .planned])
+                store.reminders[ri].status = .waiting
+                store.reminders[ri].explore = false
+                store.reminders[ri].windowStart = min(morning, store.reminders[ri].deadline)
+                store.reminders[ri].cooldownUntil = nil
+                store.reminders[ri].plannedAt = nil
+                planBackup(ri)
+                LogStore.shared.add("전날 확인: \(store.reminders[ri].title), 당일 \(morning.formatted(date: .abbreviated, time: .shortened))부터 다시 판단")
+                return
+            }
             store.reminders[ri].status = .done
             cancel(rid, kinds: [.failsafe, .explore, .planned])
         } else {

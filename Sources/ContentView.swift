@@ -318,7 +318,12 @@ struct ReminderRow: View {
 
     private var statusText: String {
         switch reminder.status {
-        case .waiting: return reminder.explore ? "탐색 예약" : "AI 대기"
+        case .waiting:
+            if reminder.explore { return "탐색 예약" }
+            let confirmedBefore = reminder.eventAt != nil && store.samples.contains {
+                $0.reminderId == reminder.id && $0.label == 1
+            }
+            return confirmedBefore ? "전날 확인 · 당일 대기" : "AI 대기"
         case .delivered: return "알림 보냄"
         case .done: return "끝남"
         }
@@ -376,7 +381,7 @@ struct AddReminderView: View {
     private var plan: String {
         let w = Planner.window(for: eventAt, from: now)
         let f = Date.FormatStyle().month().day().hour().minute()
-        return "\(w.start.formatted(f))부터 \(w.end.formatted(f))까지 AI가 확인하기 좋은 때를 골라 알려요. 확인이 없으면 10분 쉬고 다시 판단하고(하루 최대 3번, 밤 11시~아침 8시 제외), 끝까지 확인이 없으면 \(w.end.formatted(f))에 마지막으로 알려요."
+        return "\(w.start.formatted(f))부터 \(w.end.formatted(f))까지 AI가 확인하기 좋은 때를 골라 알려요. 확인이 없으면 10분 쉬고 다시 판단하고(하루 최대 3번, 밤 11시~아침 8시 제외), 끝까지 확인이 없으면 \(w.end.formatted(f))에 마지막으로 알려요. 전날 확인해도 당일에 다시 알려요."
     }
 
     var body: some View {
