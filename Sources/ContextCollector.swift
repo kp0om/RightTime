@@ -39,7 +39,7 @@ final class ContextCollector {
 
     // 앱이 화면에 떠 있을 때 쓰는 실시간 가속도 (CMSensorRecorder 기록은 몇 분 늦게 조회될 수 있다)
     private let motionManager = CMMotionManager()
-    private var liveBuffer: [(date: Date, magnitude: Float)] = []
+    private var liveBuffer: [(date: Date, magnitude: Float, z: Float)] = []
     private let liveLock = NSLock()
 
     private struct AccelSummary {
@@ -74,7 +74,7 @@ final class ContextCollector {
             let magnitude = Float((a.x * a.x + a.y * a.y + a.z * a.z).squareRoot())
             let now = Date()
             self.liveLock.lock()
-            self.liveBuffer.append((now, magnitude))
+            self.liveBuffer.append((now, magnitude, Float(a.z)))
             self.liveBuffer.removeAll { now.timeIntervalSince($0.date) > 30 }
             self.liveLock.unlock()
         }
@@ -94,6 +94,34 @@ final class ContextCollector {
         guard let first = liveBuffer.first, Date().timeIntervalSince(first.date) >= 20 else { return nil }
         return liveBuffer.map(\.magnitude)
     }
+
+    /// 실시간 가속도가 몇 초나 모였는지
+    func liveSpan() -> TimeInterval {
+        liveLock.lock()
+        defer { liveLock.unlock() }
+        guard let first = liveBuffer.first, let last = liveBuffer.last else { return 0 }
+        return last.date.timeIntervalSince(first.date)
+    }
+
+    /// 최근 3초 동안 폰이 평평하게 놓인 채 손떨림도 없었는지. 손에 든 폰은 미세하게 계속 흔들린다.
+    /// - Returns: (놓여 있음, 기울기 |z| 평균, 흔들림 표준편차 g). 표본이 모자라면 nil
+    func restingCheck() -> (resting: Bool, flat: Double, jitter: Double)? {
+        liveLock.lock()
+        let now = Date()
+        let recent = liveBuffer.filter { now.timeIntervalSince($0.date) <= 3 }
+        liveLock.unlock()
+        guard recent.count >= 10 else { return nil }
+        let mags = recent.map { Double($0.magnitude) }
+        let mean = mags.reduce(0, +) / Double(mags.count)
+        let jitter = (mags.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(mags.count)).squareRoot()
+        let flat = recent.map { abs(Double($0.z)) }.reduce(0, +) / Double(recent.count)
+        return (flat >= Self.flatZ && jitter <= Self.restJitter, flat, jitter)
+    }
+
+    /// 화면이 위나 아래를 향해 거의 수평 (중력이 z축에 0.9g 이상)
+    static let flatZ = 0.9
+    /// 테이블 위 가속도계 잡음 수준. 손에 들면 이보다 크게 흔들린다 (시연·로그로 확인해 조정)
+    static let restJitter = 0.006
 
     /// 첫 조회 때 iOS가 모션 권한을 묻는다.
     func requestMotionPermission() {

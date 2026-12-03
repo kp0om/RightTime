@@ -39,11 +39,11 @@ struct DemoScenario: Identifiable {
     }
 }
 
-/// 발표 시연: 지금 상황(10초 뒤) 또는 정해 둔 상황으로 AI가 판단하고, 결과를 알림으로 보여 준다.
+/// 발표 시연: 지금 상황(40초 뒤) 또는 정해 둔 상황으로 AI가 판단하고, 결과를 알림으로 보여 준다.
 /// 시연 결과는 학습에 쓰지 않는다.
 final class DemoRunner: ObservableObject {
     static let shared = DemoRunner()
-    static let liveDelay = 10
+    static let liveDelay = 40
     static let scenarioDelay: TimeInterval = 5
 
     struct Result {
@@ -60,7 +60,7 @@ final class DemoRunner: ObservableObject {
     @Published private(set) var last: Result?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
-    /// 버튼을 누른 뒤 폰을 내려놓거나 들고 걸을 시간을 주고, 10초 뒤 그 순간의 센서로 판단한다.
+    /// 버튼을 누른 뒤 폰을 내려놓거나 들고 걸을 시간을 주고, 40초 뒤 그 순간의 센서로 판단한다. (잠김 상태가 iOS에 반영되기까지 10~40초 걸린다)
     func startLive() {
         guard !running else { return }
         running = true
@@ -88,7 +88,7 @@ final class DemoRunner: ObservableObject {
         let now = Date()
         ContextCollector.shared.collect(before: now) { snapshot in
             let x = Features.vector(at: now, snapshot: snapshot, accelSeries: ContextCollector.shared.liveSeries())
-            self.report(title: "지금 이 순간", x: x, delay: 1)
+            self.report(title: "지금 이 순간", x: x, delay: 1, unseen: Planner.unseenReason())
             self.finish()
         }
     }
@@ -97,14 +97,15 @@ final class DemoRunner: ObservableObject {
         report(title: scenario.name, x: scenario.vector, delay: Self.scenarioDelay)
     }
 
-    private func report(title: String, x: [Double?], delay: TimeInterval) {
+    private func report(title: String, x: [Double?], delay: TimeInterval, unseen: String? = nil) {
         let model = OnlineModel.shared
         let p = model.predict(x)
         let theta = model.theta
         let parts = model.contributions(x)
         let up = parts.filter { $0.value > 0.05 }.sorted { $0.value > $1.value }.prefix(2).map { $0.name }
         let down = parts.filter { $0.value < -0.05 }.sorted { $0.value < $1.value }.prefix(2).map { $0.name }
-        let result = Result(title: title, p: p, theta: theta, send: p >= theta, up: Array(up), down: Array(down))
+        let result = Result(title: title, p: p, theta: theta, send: unseen == nil && p >= theta,
+                            up: Array(up), down: unseen.map { [$0] } ?? Array(down))
         last = result
 
         ReminderStore.shared.decisions.append(DecisionRecord(time: Date(), title: "[시연] \(title)", p: p, theta: theta,
@@ -114,7 +115,8 @@ final class DemoRunner: ObservableObject {
 
         let content = UNMutableNotificationContent()
         content.title = result.send ? "[시연] 지금이 알림 보기 좋은 때예요" : "[시연] AI가 알림을 보류했어요"
-        var body = String(format: "%@ · 지금 처리할 수 있을 확률 %.0f%% %@ 기준 %.0f%%", title, p * 100, result.send ? "≥" : "<", theta * 100)
+        var body = String(format: "%@ · 지금 처리할 수 있을 확률 %.0f%% %@ 기준 %.0f%%", title, p * 100, p >= theta ? "≥" : "<", theta * 100)
+        if let unseen { body += " · 폰이 \(unseen)" }
         if let first = (result.send ? result.up : result.down).first {
             body += " · 가장 큰 이유: \(first)"
         }

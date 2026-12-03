@@ -480,6 +480,24 @@ enum Planner {
         reminder.deadline.timeIntervalSince(now) > lastMinutes ? model.theta : model.theta * 0.75
     }
 
+    /// AI 판단 전에 거르는 "볼 수 없는 순간". nil이면 통과.
+    /// - 암호가 켜진 폰이 잠겨 있음 (Apple 문서상 잠근 뒤 10~40초 늦게 반영)
+    /// - 폰이 평평하게 놓인 채 손떨림도 없음 (테이블 위)
+    static func unseenReason() -> String? {
+        if !UIApplication.shared.isProtectedDataAvailable { return "잠겨 있음" }
+        if let r = ContextCollector.shared.restingCheck(), r.resting {
+            return String(format: "놓여 있음 (기울기 %.2f, 흔들림 %.4f)", r.flat, r.jitter)
+        }
+        return nil
+    }
+
+    /// 실시간 가속도를 켜고 3초 이상 모일 때까지 기다린다 (놓임 감지용)
+    static func withLiveMotion(_ next: @escaping () -> Void) {
+        ContextCollector.shared.startLiveAccelerometer()
+        let wait = max(0, 3.2 - ContextCollector.shared.liveSpan())
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: next)
+    }
+
     /// 기다리는 일정을 마감 순으로 보고, 지금 p가 기준을 넘는 첫 일정을 보낸다.
     private static func evaluate(reason: String, then next: @escaping () -> Void) {
         let now = Date()
@@ -498,6 +516,8 @@ enum Planner {
             next()
             return
         }
+        withLiveMotion {
+        let now = Date()
         ContextCollector.shared.collect(before: now) { snapshot in
             let x = Features.vector(at: now, snapshot: snapshot, accelSeries: ContextCollector.shared.liveSeries())
             let p = model.predict(x)
@@ -514,6 +534,13 @@ enum Planner {
                 return
             }
 
+            if let unseen = unseenReason() {
+                store.decisions.append(DecisionRecord(time: now, title: target.title, p: p, theta: th,
+                                                      delivered: false, note: "\(reason) · \(unseen)라 보류"))
+                LogStore.shared.add(String(format: "보류: %@ (p %.2f, %@)", target.title, p, unseen))
+                next()
+                return
+            }
             guard passing != nil else {
                 store.decisions.append(DecisionRecord(time: now, title: target.title, p: p, theta: th,
                                                       delivered: false, note: reason))
@@ -522,6 +549,7 @@ enum Planner {
             }
             deliverPolicy(target.id, p: p, theta: th, features: x, at: now, note: reason)
             next()
+        }
         }
     }
 
