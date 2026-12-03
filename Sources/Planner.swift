@@ -303,14 +303,32 @@ enum Planner {
     }
 
     /// 기다리는 일정 중 마감이 가장 가까운 것 하나를 지금 보낼지 정한다.
+    /// 앱을 보고 있을 때 p가 기준을 넘은 일정. 앱을 닫으면 1분 뒤 보낸다 (폰을 쓰고 있던 흐름이 이어지는 때).
+    private struct DeferredDelivery {
+        var reminderId: String
+        var p: Double
+        var theta: Double
+        var features: [Double?]
+        var at: Date
+    }
+    private static var deferred: DeferredDelivery?
+    static let afterCloseDelay: TimeInterval = 60
+
+    private static func theta(for reminder: Reminder, at now: Date) -> Double {
+        let total = max(reminder.deadline.timeIntervalSince(reminder.windowStart), 1)
+        let remaining = min(max(reminder.deadline.timeIntervalSince(now) / total, 0), 1)
+        return model.theta * (0.5 + 0.5 * remaining)
+    }
+
+    /// 기다리는 일정을 마감 순으로 보고, 지금 p가 기준을 넘는 첫 일정을 보낸다.
     private static func evaluate(reason: String, then next: @escaping () -> Void) {
         let now = Date()
         let waiting = store.reminders.filter {
             $0.status == .waiting && !$0.explore && $0.windowStart <= now && now < $0.deadline
                 && ($0.cooldownUntil ?? .distantPast) <= now
                 && now.timeIntervalSince($0.createdAt) >= minDelayAfterAdd
-        }
-        guard let target = waiting.min(by: { $0.deadline < $1.deadline }) else {
+        }.sorted { $0.deadline < $1.deadline }
+        guard let first = waiting.first else {
             next()
             return
         }
@@ -322,28 +340,86 @@ enum Planner {
         ContextCollector.shared.collect(before: now) { snapshot in
             let x = Features.vector(at: now, snapshot: snapshot, accelSeries: ContextCollector.shared.liveSeries())
             let p = model.predict(x)
-            let total = max(target.deadline.timeIntervalSince(target.windowStart), 1)
-            let remaining = min(max(target.deadline.timeIntervalSince(now) / total, 0), 1)
-            let theta = model.theta * (0.5 + 0.5 * remaining)
-            // 앱 화면을 보고 있는 중에는 보내지 않는다 (p는 보여 주기만 한다)
-            let inApp = UIApplication.shared.applicationState == .active
-            let deliver = p >= theta && !inApp
             store.lastP = p
             store.lastEvaluated = now
-            let note = p >= theta && inApp ? "\(reason) · 앱 사용 중이라 보류" : reason
-            store.decisions.append(DecisionRecord(time: now, title: target.title, p: p, theta: theta,
-                                                  delivered: deliver, note: note))
+            // 특징은 일정과 무관하므로 p는 하나, 기준 θ만 일정마다 다르다 (마감이 가까울수록 낮음)
+            let passing = waiting.first { p >= theta(for: $0, at: now) }
+            let target = passing ?? first
+            let th = theta(for: target, at: now)
+            // 앱 화면이 떠 있거나 전환 중이면 보내지 않는다
+            let inApp = UIApplication.shared.applicationState != .background
 
-            if deliver, let ri = store.reminderIndex(target.id), store.reminders[ri].status == .waiting {
-                cancel(target.id, kinds: [.failsafe])
-                schedule(store.reminders[ri], kind: .policy, at: now.addingTimeInterval(1))
-                store.reminders[ri].status = .delivered
-                store.samples.append(Sample(reminderId: target.id, title: target.title, kind: .policy,
-                                            deliveredAt: now, p: p, features: x))
-                LogStore.shared.add(String(format: "AI 전달: %@ (p %.2f ≥ θ %.2f)", target.title, p, theta))
+            guard passing != nil else {
+                store.decisions.append(DecisionRecord(time: now, title: target.title, p: p, theta: th,
+                                                      delivered: false, note: reason))
+                next()
+                return
             }
+            if inApp {
+                if deferred?.reminderId != target.id {
+                    store.decisions.append(DecisionRecord(time: now, title: target.title, p: p, theta: th, delivered: false,
+                                                          note: "\(reason) · 앱 사용 중, 앱을 닫으면 1분 뒤 보냄"))
+                }
+                deferred = DeferredDelivery(reminderId: target.id, p: p, theta: th, features: x, at: now)
+                next()
+                return
+            }
+            deliverPolicy(target.id, p: p, theta: th, features: x, at: now, note: reason)
             next()
         }
+    }
+
+    private static func deliverPolicy(_ reminderId: String, p: Double, theta: Double, features: [Double?],
+                                      at time: Date, note: String) {
+        guard let ri = store.reminderIndex(reminderId), store.reminders[ri].status == .waiting else { return }
+        let reminder = store.reminders[ri]
+        cancel(reminderId, kinds: [.failsafe])
+        schedule(reminder, kind: .policy, at: time.addingTimeInterval(1))
+        store.reminders[ri].status = .delivered
+        store.samples.append(Sample(reminderId: reminderId, title: reminder.title, kind: .policy,
+                                    deliveredAt: time.addingTimeInterval(1), p: p, features: features))
+        store.decisions.append(DecisionRecord(time: Date(), title: reminder.title, p: p, theta: theta,
+                                              delivered: true, note: note))
+        LogStore.shared.add(String(format: "AI 전달: %@ (p %.2f ≥ θ %.2f, %@)", reminder.title, p, theta, note))
+        store.save()
+    }
+
+    /// 앱을 다시 열 때 부른다. 앱을 닫고 1분 뒤로 예약했는데 그 전에 다시 열었다면, 쓰는 중에 오지 않게 취소한다.
+    static func appDidBecomeActive() {
+        let now = Date()
+        for i in store.samples.indices.reversed()
+        where store.samples[i].kind == .policy && store.samples[i].deliveredAt > now && store.samples[i].response == nil {
+            let rid = store.samples[i].reminderId
+            cancel(rid, kinds: [.policy])
+            store.samples.remove(at: i)
+            if let ri = store.reminderIndex(rid), store.reminders[ri].status == .delivered {
+                store.reminders[ri].status = .waiting
+                schedule(store.reminders[ri], kind: .failsafe, at: store.reminders[ri].deadline)
+                LogStore.shared.add("앱을 다시 열어 \(store.reminders[ri].title) 1분 뒤 전달을 취소")
+            }
+        }
+        store.save()
+    }
+
+    /// 앱을 닫을 때 부른다. 앱을 보던 중 p가 높았던 일정이 있으면 1분 뒤로 예약한다.
+    static func appDidEnterBackground() {
+        guard let d = deferred else { return }
+        deferred = nil
+        // 5분 넘게 지난 판단은 쓰지 않는다
+        guard Date().timeIntervalSince(d.at) < 5 * 60,
+              let ri = store.reminderIndex(d.reminderId), store.reminders[ri].status == .waiting,
+              store.reminders[ri].deadline > Date().addingTimeInterval(afterCloseDelay) else { return }
+        let reminder = store.reminders[ri]
+        let at = Date().addingTimeInterval(afterCloseDelay)
+        cancel(d.reminderId, kinds: [.failsafe])
+        schedule(reminder, kind: .policy, at: at)
+        store.reminders[ri].status = .delivered
+        store.samples.append(Sample(reminderId: d.reminderId, title: reminder.title, kind: .policy,
+                                    deliveredAt: at, p: d.p, features: d.features))
+        store.decisions.append(DecisionRecord(time: Date(), title: reminder.title, p: d.p, theta: d.theta,
+                                              delivered: true, note: "앱을 닫고 1분 뒤 전달 예약"))
+        LogStore.shared.add(String(format: "앱 닫힘: %@ 1분 뒤 전달 (앱 사용 중 p %.2f)", reminder.title, d.p))
+        store.save()
     }
 
     // MARK: - 사용자 학습 모드
