@@ -8,9 +8,6 @@ extension Color {
 }
 
 struct ContentView: View {
-    // 앱이 화면에 있는 동안 30초마다 AI가 지금 보낼지 다시 판단한다 (시연용)
-    private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
-
     var body: some View {
         TabView {
             CalendarView()
@@ -21,11 +18,6 @@ struct ContentView: View {
                 .tabItem { Label("설정·기록", systemImage: "gearshape") }
         }
         .tint(.brand)
-        .onReceive(timer) { _ in
-            // 앱이 백그라운드에서 잠깐 깨어날 때도 타이머가 울리므로, 화면에 떠 있을 때만 판단한다
-            guard UIApplication.shared.applicationState == .active else { return }
-            Planner.wake(reason: "화면 30초")
-        }
     }
 }
 
@@ -496,11 +488,11 @@ struct AIView: View {
                     if let t = store.lastEvaluated {
                         LabeledContent("마지막 판단", value: t.formatted(date: .omitted, time: .standard))
                     }
-                    Button("지금 다시 판단") { Planner.wake(reason: "직접 판단") }
+                    Button("지금 확률 계산해 보기") { Planner.previewP() }
                 } header: {
                     Text("현재 판단")
                 } footer: {
-                    Text("앱이 켜져 있으면 30초마다 p를 계산해 보여 주기만 하고, 앱을 보고 있는 동안에는 알림을 보내지 않습니다. 실제 전달은 다른 알림에 응답했을 때나 iOS가 앱을 깨울 때 판단하고, 일정을 넣고 15분이 지나야 보냅니다.")
+                    Text("알림을 보낼지는 앱이 꺼져 있을 때만 판단해요: 단축어 자동화(다른 앱을 열 때, 충전기를 뺄 때), iOS 백그라운드 갱신, 알림 버튼 응답. 앱을 켜 둔 동안에는 확률만 보여 주고 보내지 않아요.")
                 }
 
                 Section {

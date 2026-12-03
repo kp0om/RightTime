@@ -13,11 +13,9 @@ struct RightTimeApp: App {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
-                Planner.appDidBecomeActive()
                 ContextCollector.shared.startLiveAccelerometer()
-                Planner.wake(reason: "앱 열림")
+                Planner.wake(reason: "앱 열림", judge: false)
             case .background:
-                Planner.appDidEnterBackground()
                 // 발표 시연 중에는 화면을 꺼도 10초 동안 가속도를 계속 받는다
                 if !DemoRunner.shared.running {
                     ContextCollector.shared.stopLiveAccelerometer()
