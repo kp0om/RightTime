@@ -563,7 +563,7 @@ struct DemoSection: View {
                 if demo.running {
                     Label("\(demo.remaining)초 뒤 판단해요. 폰을 내려놓거나 들고 걸어 보세요", systemImage: "timer")
                 } else {
-                    Label("40초 뒤 지금 상황으로 판단하기", systemImage: "play.circle.fill")
+                    Label("20초 뒤 지금 상황으로 판단하기", systemImage: "play.circle.fill")
                 }
             }
             .disabled(demo.running)

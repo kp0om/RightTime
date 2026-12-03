@@ -39,11 +39,11 @@ struct DemoScenario: Identifiable {
     }
 }
 
-/// 발표 시연: 지금 상황(40초 뒤) 또는 정해 둔 상황으로 AI가 판단하고, 결과를 알림으로 보여 준다.
+/// 발표 시연: 지금 상황(20초 뒤) 또는 정해 둔 상황으로 AI가 판단하고, 결과를 알림으로 보여 준다.
 /// 시연 결과는 학습에 쓰지 않는다.
 final class DemoRunner: ObservableObject {
     static let shared = DemoRunner()
-    static let liveDelay = 40
+    static let liveDelay = 20
     static let scenarioDelay: TimeInterval = 5
 
     struct Result {
@@ -60,7 +60,8 @@ final class DemoRunner: ObservableObject {
     @Published private(set) var last: Result?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
-    /// 버튼을 누른 뒤 폰을 내려놓거나 들고 걸을 시간을 주고, 40초 뒤 그 순간의 센서로 판단한다. (잠김 상태가 iOS에 반영되기까지 10~40초 걸린다)
+    /// 버튼을 누른 뒤 폰을 내려놓거나 들고 걸을 시간을 주고, 20초 뒤 그 순간의 센서로 판단한다.
+    /// 잠그면 iOS가 백그라운드 시간을 30초 안팎만 주므로, 남은 시간이 모자라면 그 전에 판단한다.
     func startLive() {
         guard !running else { return }
         running = true
@@ -74,7 +75,9 @@ final class DemoRunner: ObservableObject {
 
     private func tick() {
         guard running else { return }
-        if remaining <= 0 {
+        let background = UIApplication.shared.applicationState == .background
+        if remaining <= 0 || (background && UIApplication.shared.backgroundTimeRemaining < 8) {
+            remaining = 0
             decideLive()
             return
         }
@@ -88,8 +91,10 @@ final class DemoRunner: ObservableObject {
         let now = Date()
         ContextCollector.shared.collect(before: now) { snapshot in
             let x = Features.vector(at: now, snapshot: snapshot, accelSeries: ContextCollector.shared.liveSeries())
-            self.report(title: "지금 이 순간", x: x, delay: 1, unseen: Planner.unseenReason())
-            self.finish()
+            self.report(title: "지금 이 순간", x: x, delay: 1, unseen: Planner.unseenReason()) {
+                // 알림 예약이 끝난 뒤에 백그라운드 작업을 닫아야 잠긴 상태에서도 결과 알림이 남는다
+                self.finish()
+            }
         }
     }
 
@@ -97,7 +102,8 @@ final class DemoRunner: ObservableObject {
         report(title: scenario.name, x: scenario.vector, delay: Self.scenarioDelay)
     }
 
-    private func report(title: String, x: [Double?], delay: TimeInterval, unseen: String? = nil) {
+    private func report(title: String, x: [Double?], delay: TimeInterval, unseen: String? = nil,
+                        completion: (() -> Void)? = nil) {
         let model = OnlineModel.shared
         let p = model.predict(x)
         let theta = model.theta
@@ -124,7 +130,9 @@ final class DemoRunner: ObservableObject {
         content.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, delay), repeats: false)
         UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: "demo-\(UUID().uuidString)", content: content, trigger: trigger))
+            UNNotificationRequest(identifier: "demo-\(UUID().uuidString)", content: content, trigger: trigger)) { _ in
+            DispatchQueue.main.async { completion?() }
+        }
     }
 
     private func finish() {
