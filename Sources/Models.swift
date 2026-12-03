@@ -37,7 +37,8 @@ struct ContextSnapshot: Codable {
     var notes: [String]               // 조회 실패 사유 등
 }
 
-/// 사용자가 입력한 일정 하나. windowStart부터 deadline 사이에 AI가 알림 시점을 고른다.
+/// 사용자가 입력한 일정 하나. windowStart(전날 오전 8시 또는 넣은 때)부터 deadline(일정 30분 전) 사이에
+/// AI가 알림 시점을 고르고, 확인할 때까지 다시 판단한다. deadline에는 마지막 알림이 나간다.
 struct Reminder: Codable, Identifiable {
     enum Status: String, Codable {
         case waiting     // 아직 전달 전 (AI가 시점을 고르는 중)
@@ -55,6 +56,9 @@ struct Reminder: Codable, Identifiable {
     var status: Status = .waiting
     var cooldownUntil: Date? = nil   // "지금은 곤란해요" 뒤 다시 판단하기까지 기다리는 시각
     var plannedAt: Date? = nil       // 계기가 없을 때를 대비해 시간대별 처리율이 가장 높은 시각에 걸어 둔 예비 알림
+    var eventAt: Date? = nil         // 일정 시각 (v3.8부터). 이전 일정은 nil이고 마감을 일정 시각으로 본다
+
+    var eventTime: Date { eventAt ?? deadline }
 }
 
 enum DeliveryKind: String, Codable {

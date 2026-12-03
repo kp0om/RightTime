@@ -183,8 +183,8 @@ struct MonthGrid: View {
 
     private func reminders(on day: Date) -> [Reminder] {
         store.reminders
-            .filter { calendar.isDate($0.deadline, inSameDayAs: day) }
-            .sorted { $0.deadline < $1.deadline }
+            .filter { calendar.isDate($0.eventTime, inSameDayAs: day) }
+            .sorted { $0.eventTime < $1.eventTime }
     }
 }
 
@@ -241,8 +241,8 @@ struct DayDetailView: View {
 
     private var items: [Reminder] {
         store.reminders
-            .filter { Calendar.current.isDate($0.deadline, inSameDayAs: day) }
-            .sorted { $0.windowStart < $1.windowStart }
+            .filter { Calendar.current.isDate($0.eventTime, inSameDayAs: day) }
+            .sorted { $0.eventTime < $1.eventTime }
     }
 
     var body: some View {
@@ -254,7 +254,7 @@ struct DayDetailView: View {
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: 220)
-                        Text("이날 할 일이 없어요. 오른쪽 위 +로 추가하면, AI가 시간대 안에서 알림을 보기 좋은 때를 골라 알려 줘요.")
+                        Text("이날 일정이 없어요. 오른쪽 위 +로 일정 시각만 넣으면, 전날부터 AI가 확인하기 좋은 때를 골라 알려 줘요.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -301,7 +301,9 @@ struct ReminderRow: View {
                 Spacer()
                 Text(statusText).font(.caption).foregroundStyle(statusColor)
             }
-            Text("\(reminder.windowStart.formatted(date: .omitted, time: .shortened)) ~ \(reminder.deadline.formatted(date: .omitted, time: .shortened)) 사이")
+            Text(reminder.eventAt == nil
+                 ? "\(reminder.windowStart.formatted(date: .omitted, time: .shortened)) ~ \(reminder.deadline.formatted(date: .omitted, time: .shortened)) 사이"
+                 : "일정 \(reminder.eventTime.formatted(date: .omitted, time: .shortened)) · 알림 \(store.samples.filter { $0.reminderId == reminder.id }.count)번")
                 .font(.caption).foregroundStyle(.secondary)
             if let sample = lastSample {
                 Text(sampleText(sample)).font(.caption2).foregroundStyle(.secondary)
@@ -342,37 +344,39 @@ struct ReminderRow: View {
 struct AddReminderView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
-    @State private var windowStart: Date
-    @State private var deadline: Date
+    @State private var eventAt: Date
     @State private var now = Date()
     @State private var confirmUntitled = false
 
     static let untitled = "이름 없는 알림"
 
-    /// day를 주면 그날 일정으로 시작한다 (미래 날짜는 오전 8시 ~ 밤 11시).
+    /// day를 주면 그날 일정으로 시작한다 (오늘이면 3시간 뒤 정각, 다른 날은 오후 6시).
     init(day: Date? = nil) {
         let calendar = Calendar.current
         let now = Date()
-        var start = now
-        var end = now.addingTimeInterval(2 * 60 * 60)
-        // 오늘이 아닌 날은 하루를 넉넉하게 잡는다 (오전 8시 ~ 밤 11시)
+        let later = now.addingTimeInterval(3 * 60 * 60)
+        var start = calendar.date(bySetting: .minute, value: 0, of: later) ?? later
         if let day, !calendar.isDateInToday(day), day > now,
-           let morning = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: day),
-           let night = calendar.date(bySettingHour: 23, minute: 0, second: 0, of: day) {
-            start = morning
-            end = night
+           let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day) {
+            start = evening
         }
-        _windowStart = State(initialValue: start)
-        _deadline = State(initialValue: end)
+        _eventAt = State(initialValue: start)
     }
 
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespaces) }
 
     /// 추가할 수 없는 이유. nil이면 추가할 수 있다.
     private var problem: String? {
-        if deadline <= windowStart { return "마감은 시작 시각보다 뒤여야 해요." }
-        if deadline <= now.addingTimeInterval(2 * 60) { return "마감은 지금부터 2분 뒤 이후로 정해 주세요." }
+        if eventAt <= now.addingTimeInterval(Planner.lastMinutes + 2 * 60) {
+            return "일정은 지금부터 32분 뒤 이후로 정해 주세요. 알림은 일정 30분 전까지 보내요."
+        }
         return nil
+    }
+
+    private var plan: String {
+        let w = Planner.window(for: eventAt, from: now)
+        let f = Date.FormatStyle().month().day().hour().minute()
+        return "\(w.start.formatted(f))부터 \(w.end.formatted(f))까지 AI가 확인하기 좋은 때를 골라 알려요. 확인이 없으면 10분 쉬고 다시 판단하고(하루 최대 3번, 밤 11시~아침 8시 제외), 끝까지 확인이 없으면 \(w.end.formatted(f))에 마지막으로 알려요."
     }
 
     var body: some View {
@@ -386,20 +390,9 @@ struct AddReminderView: View {
                     }
                 }
                 Section {
-                    DatePicker("이때부터", selection: $windowStart, displayedComponents: [.date, .hourAndMinute])
-                    DatePicker("마감", selection: $deadline, displayedComponents: [.date, .hourAndMinute])
-                } header: {
-                    Text("시간대")
+                    DatePicker("일정 시각", selection: $eventAt, displayedComponents: [.date, .hourAndMinute])
                 } footer: {
-                    Text("AI가 이 사이에서 확인하기 좋은 때를 골라 알립니다. 끝까지 좋은 때가 없으면 마감 시각에 알립니다.")
-                }
-                Section("빠르게 정하기") {
-                    HStack {
-                        quick("30분", 30)
-                        quick("1시간", 60)
-                        quick("3시간", 180)
-                        quick("그날 밤", nil)
-                    }
+                    Text(plan)
                 }
                 if let problem {
                     Section {
@@ -437,24 +430,8 @@ struct AddReminderView: View {
     }
 
     private func save(_ name: String) {
-        Planner.add(title: name, windowStart: windowStart, deadline: deadline)
+        Planner.add(title: name, eventAt: eventAt)
         dismiss()
-    }
-
-    /// 시작 시각(오늘이면 지금)부터 정한 길이만큼, 또는 그날 밤 10시까지
-    private func quick(_ label: String, _ minutes: Int?) -> some View {
-        Button(label) {
-            let base = max(windowStart, Date())
-            windowStart = base
-            if let minutes {
-                deadline = base.addingTimeInterval(Double(minutes) * 60)
-            } else {
-                let night = Calendar.current.date(bySettingHour: 22, minute: 0, second: 0, of: base) ?? base
-                deadline = night > base.addingTimeInterval(10 * 60) ? night : base.addingTimeInterval(60 * 60)
-            }
-        }
-        .buttonStyle(.bordered)
-        .frame(maxWidth: .infinity)
     }
 }
 

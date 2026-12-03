@@ -4,8 +4,10 @@ import UserNotifications
 
 /// 일정마다 알림 시점을 정하고, 응답이 올 때마다 모델을 바로 갱신한다.
 ///
+/// 사용자는 일정 시각만 넣는다. 판단 기간은 전날 오전 8시(그 뒤에 넣으면 넣은 때)부터 일정 30분 전(deadline)까지.
 /// - 일반 일정 (80%): 단축어 자동화·백그라운드 갱신·알림 버튼 응답으로 앱이 백그라운드에서 깨어날 때마다 지금 context로 확인 확률 p를 예측해 p ≥ θ면 바로 보낸다.
-///   마감 30분 전부터는 θ를 0.75배로 조금 낮추고, 끝까지 안 보내면 마감 시각 알림(안전장치)이 나간다.
+///   deadline 30분 전부터는 θ를 0.75배로 조금 낮추고, 끝까지 확인이 없으면 deadline에 마지막 알림(안전장치)이 나간다.
+/// - '지금은 곤란해요'·지움·5분 무응답이면 10분 쉬었다가 다시 판단한다. 하루 최대 3번, 밤 11시~아침 8시는 보내지 않는다 (마지막 알림은 예외).
 /// - 탐색 일정 (20%): AI 판단 없이 기간 안 무작위 시각에 보낸다. AI가 고르지 않은 순간의 응답도
 ///   배워야 모델이 자기 판단에만 맞춰 치우치지 않는다.
 enum Planner {
@@ -19,7 +21,11 @@ enum Planner {
     /// 화면을 봤는지(60초 내 탭)는 화면이 켜진 순간이면 거의 늘 1이라 AI가 고를 게 없었다 (12/3 데이터).
     static let labelSeconds: TimeInterval = 5 * 60
     static let sensorDelay: TimeInterval = 5 * 60   // 센서 기록이 조회 가능해질 때까지 기다리는 시간
-    static let cooldown: TimeInterval = 15 * 60
+    static let cooldown: TimeInterval = 10 * 60
+    static let maxPerDay = 3
+    static let quietStartHour = 23
+    static let quietEndHour = 8
+    static let windowStartHour = 8
     /// 일정을 넣은 직후에는 앱을 만지고 있어 확률이 높게 나오므로, 이만큼 지나야 보낸다
     static let minDelayAfterAdd: TimeInterval = 15 * 60
     static let categoryID = "reminder"
@@ -63,7 +69,10 @@ enum Planner {
         let content = UNMutableNotificationContent()
         content.title = reminder.title
         // 알림 종류(AI·탐색·마감)를 문구로 드러내면 응답이 달라질 수 있어 모두 같은 문구를 쓴다
-        content.body = "마감 \(reminder.deadline.formatted(date: .omitted, time: .shortened))까지 · 길게 눌러 '지금 할게요' 또는 '지금은 곤란해요'"
+        let f = Date.FormatStyle().month().day().hour().minute()
+        content.body = reminder.eventAt == nil
+            ? "마감 \(reminder.deadline.formatted(date: .omitted, time: .shortened))까지 · 길게 눌러 '지금 할게요' 또는 '지금은 곤란해요'"
+            : "일정 \(reminder.eventTime.formatted(f)) · 길게 눌러 '지금 할게요' 또는 '지금은 곤란해요'"
         content.sound = .default
         content.categoryIdentifier = categoryID
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)
@@ -82,21 +91,57 @@ enum Planner {
 
     // MARK: - 일정 추가·삭제
 
-    static func add(title: String, windowStart: Date, deadline: Date) {
+    /// 밤 11시~아침 8시: 마지막 알림 말고는 보내지 않는다
+    static func isQuiet(_ date: Date) -> Bool {
+        let h = Calendar.current.component(.hour, from: date)
+        return h >= quietStartHour || h < quietEndHour
+    }
+
+    /// 일정 시각으로 판단 기간을 정한다: 전날 오전 8시(그보다 늦게 넣으면 넣은 때)부터 일정 30분 전까지
+    static func window(for eventAt: Date, from now: Date = Date()) -> (start: Date, end: Date) {
+        let calendar = Calendar.current
+        let dayBefore = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: eventAt)) ?? eventAt
+        let morning = calendar.date(bySettingHour: windowStartHour, minute: 0, second: 0, of: dayBefore) ?? dayBefore
+        return (max(morning, now), eventAt.addingTimeInterval(-lastMinutes))
+    }
+
+    /// 이 일정을 그날 이미 몇 번 보냈는지 (마지막 알림 제외)
+    static func sentCount(_ reminderId: String, on day: Date) -> Int {
+        store.samples.filter {
+            $0.reminderId == reminderId && $0.kind != .failsafe && Calendar.current.isDate($0.deliveredAt, inSameDayAs: day)
+        }.count
+    }
+
+    /// 지금 보낼 수 있는 시각인가: 조용한 시간이 아니고 그날 횟수가 남았는가
+    private static func canSend(_ reminderId: String, at date: Date) -> Bool {
+        !isQuiet(date) && sentCount(reminderId, on: date) < maxPerDay
+    }
+
+    /// from~to에서 조용한 시간을 피한 무작위 시각. 없으면 nil
+    private static func randomSendable(from: Date, to: Date) -> Date? {
+        guard from < to else { return nil }
+        let slots = stride(from: from.timeIntervalSince1970, to: to.timeIntervalSince1970, by: 60)
+            .map { Date(timeIntervalSince1970: $0) }
+            .filter { !isQuiet($0) }
+        return slots.randomElement()
+    }
+
+    static func add(title: String, eventAt: Date) {
         let now = Date()
-        var reminder = Reminder(title: title, windowStart: max(windowStart, now), deadline: deadline)
-        if Double.random(in: 0..<1) < exploreRate {
+        let w = window(for: eventAt, from: now)
+        var reminder = Reminder(title: title, windowStart: w.start, deadline: w.end)
+        reminder.eventAt = eventAt
+        if Double.random(in: 0..<1) < exploreRate,
+           let at = randomSendable(from: max(w.start, now.addingTimeInterval(minDelayAfterAdd)), to: w.end.addingTimeInterval(-60)) {
             reminder.explore = true
-            let earliest = max(reminder.windowStart, now.addingTimeInterval(minDelayAfterAdd)).timeIntervalSince1970
-            let latest = deadline.addingTimeInterval(-60).timeIntervalSince1970
-            let at = earliest < latest ? Date(timeIntervalSince1970: .random(in: earliest...latest)) : deadline
             reminder.exploreAt = at
             schedule(reminder, kind: .explore, at: at)
-            LogStore.shared.add("일정 추가(탐색): \(title), \(at.formatted(date: .omitted, time: .shortened))에 전달")
+            LogStore.shared.add("일정 추가(탐색): \(title), \(at.formatted(date: .abbreviated, time: .shortened))에 첫 알림")
         } else {
-            schedule(reminder, kind: .failsafe, at: deadline)
-            LogStore.shared.add("일정 추가: \(title), AI가 시점 판단, 마감 안전장치 예약")
+            LogStore.shared.add("일정 추가: \(title), \(w.start.formatted(date: .abbreviated, time: .shortened))부터 AI가 시점 판단")
         }
+        // 탐색 일정도 확인이 없으면 다시 판단하므로 마지막 알림은 늘 걸어 둔다
+        schedule(reminder, kind: .failsafe, at: w.end)
         store.reminders.append(reminder)
         if let ri = store.reminderIndex(reminder.id), !reminder.explore {
             planBackup(ri)
@@ -138,7 +183,16 @@ enum Planner {
         } else {
             return nil
         }
-        if let si = store.openSampleIndex(reminderId: reminderId, kind: kind) {
+        // 같은 알림이 이미 샘플로 있으면 그것을 쓴다 (응답이 늦게 와도 원래 샘플에 붙도록)
+        if let si = store.samples.lastIndex(where: {
+            $0.reminderId == reminderId && $0.kind == kind && abs($0.deliveredAt.timeIntervalSince(deliveredAt)) < 120
+        }) {
+            return si
+        }
+        // 아직 라벨이 없는 같은 종류 샘플 (AI 판단 알림처럼 미리 만든 것)
+        if let si = store.samples.lastIndex(where: {
+            $0.reminderId == reminderId && $0.kind == kind && $0.label == nil && $0.response == nil
+        }) {
             store.samples[si].deliveredAt = deliveredAt
             return si
         }
@@ -169,9 +223,10 @@ enum Planner {
         store.samples[si].response = response
         LogStore.shared.add("응답 \(response): \(store.samples[si].title), 전달 후 \(Int(seconds))초")
 
-        // 그냥 탭하면 화면을 본 것일 뿐이라, 앱이 열리면 "지금 처리할 수 있나요?"를 물어 라벨을 정한다
+        // 그냥 탭하면 화면을 본 것일 뿐이라, 앱이 열리면 "지금 처리할 수 있나요?"를 물어 라벨과 일정 처리를 정한다
+        // (5분이 지나 탭했으면 라벨은 이미 0이고, 답은 일정을 끝낼지 다시 판단할지에만 쓴다)
         if action == UNNotificationDefaultActionIdentifier {
-            if store.samples[si].label == nil && seconds <= labelSeconds {
+            if parsed.kind != .probe || store.samples[si].label == nil {
                 store.askSampleId = store.samples[si].id
             }
             store.save()
@@ -211,13 +266,15 @@ enum Planner {
         wake(reason: "처리 여부 응답", judge: false)
     }
 
-    /// "지금은 곤란해요"나 지움: 15분 뒤부터 다시 AI가 판단하고, 마감 안전장치를 다시 건다.
+    /// "지금은 곤란해요"·지움·5분 무응답: 10분 뒤부터 다시 AI가 판단하고, 마지막 알림을 다시 건다.
     private static func requeue(_ ri: Int) {
         let reminder = store.reminders[ri]
         guard reminder.deadline.timeIntervalSinceNow > 2 * 60 else {
             store.reminders[ri].status = .done
+            cancel(reminder.id, kinds: [.explore, .planned, .policy])
             return
         }
+        cancel(reminder.id, kinds: [.explore, .planned])
         store.reminders[ri].status = .waiting
         store.reminders[ri].explore = false
         store.reminders[ri].cooldownUntil = Date().addingTimeInterval(cooldown)
@@ -248,17 +305,18 @@ enum Planner {
     private static func planBackup(_ ri: Int) {
         let reminder = store.reminders[ri]
         let now = Date()
-        let from = max(reminder.windowStart, now.addingTimeInterval(minDelayAfterAdd))
-        let to = reminder.deadline.addingTimeInterval(-lastMinutes)
+        let from = max(reminder.windowStart, now.addingTimeInterval(minDelayAfterAdd), reminder.cooldownUntil ?? .distantPast)
+        let to = reminder.deadline.addingTimeInterval(-10 * 60)
         guard from < to else { return }
         let rate = hourlyRate()
         let calendar = Calendar.current
         var best: (Date, Double)?
         var t = from
         while t <= to {
+            defer { t = t.addingTimeInterval(30 * 60) }
+            guard canSend(reminder.id, at: t) else { continue }
             let score = rate[calendar.component(.hour, from: t)] ?? 0.5
             if best == nil || score > best!.1 { best = (t, score) }
-            t = t.addingTimeInterval(30 * 60)
         }
         guard let pick = best else { return }
         let (at, score) = pick
@@ -322,7 +380,6 @@ enum Planner {
                            !pendingIDs.contains(notificationID(reminder.id, .planned)) {
                             let id = notificationID(reminder.id, .planned)
                             ensureSample(reminderId: reminder.id, kind: .planned, deliveredAt: deliveredDates[id] ?? plannedAt)
-                            cancel(reminder.id, kinds: [.failsafe])
                             LogStore.shared.add("예비 시각 알림 전달 확인: \(reminder.title)")
                             continue
                         }
@@ -351,6 +408,12 @@ enum Planner {
             && store.samples[i].id != store.askSampleId
             && now.timeIntervalSince(store.samples[i].deliveredAt) > labelSeconds {
             store.samples[i].label = 0
+            // 답이 없던 알림이면 10분 뒤 다시 판단하도록 돌려놓는다
+            if store.samples[i].response == nil, let ri = store.reminderIndex(store.samples[i].reminderId),
+               store.reminders[ri].status == .delivered {
+                LogStore.shared.add("5분 무응답: \(store.samples[i].title), 10분 뒤 다시 판단")
+                requeue(ri)
+            }
         }
     }
 
@@ -411,6 +474,7 @@ enum Planner {
             $0.status == .waiting && !$0.explore && $0.windowStart <= now && now < $0.deadline
                 && ($0.cooldownUntil ?? .distantPast) <= now
                 && now.timeIntervalSince($0.createdAt) >= minDelayAfterAdd
+                && canSend($0.id, at: now)
         }.sorted { $0.deadline < $1.deadline }
         guard let first = waiting.first else {
             next()
@@ -452,7 +516,7 @@ enum Planner {
                                       at time: Date, note: String) {
         guard let ri = store.reminderIndex(reminderId), store.reminders[ri].status == .waiting else { return }
         let reminder = store.reminders[ri]
-        cancel(reminderId, kinds: [.failsafe, .planned])
+        cancel(reminderId, kinds: [.planned])
         store.reminders[ri].plannedAt = nil
         schedule(reminder, kind: .policy, at: time.addingTimeInterval(1))
         store.reminders[ri].status = .delivered
