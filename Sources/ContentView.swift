@@ -22,7 +22,7 @@ struct ContentView: View {
         .tint(.brand)
         .alert("지금 이 일을 처리할 수 있나요?", isPresented: Binding(
             get: { store.askSampleId != nil },
-            set: { if !$0 && store.askSampleId != nil { Planner.answerAsk(false) } })) {
+            set: { _ in })) {  // 버튼이 답을 처리한다
             Button("예, 지금 할게요") { Planner.answerAsk(true) }
             Button("나중에", role: .cancel) { Planner.answerAsk(false) }
         } message: {
@@ -34,6 +34,7 @@ struct ContentView: View {
         guard let id = store.askSampleId, let s = store.samples.first(where: { $0.id == id }) else { return "" }
         return "\(s.title) · 답에 따라 AI가 이런 순간을 배워요"
     }
+}
 
 // MARK: - 캘린더
 
