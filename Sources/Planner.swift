@@ -5,7 +5,7 @@ import UserNotifications
 /// 일정마다 알림 시점을 정하고, 응답이 올 때마다 모델을 바로 갱신한다.
 ///
 /// - 일반 일정 (80%): 앱이 깨어날 때마다 지금 context로 확인 확률 p를 예측해 p ≥ θ면 바로 보낸다.
-///   마감이 다가올수록 θ를 절반까지 낮추고, 끝까지 안 보내면 마감 시각 알림(안전장치)이 나간다.
+///   마감 30분 전부터는 θ를 0.75배로 조금 낮추고, 끝까지 안 보내면 마감 시각 알림(안전장치)이 나간다.
 /// - 탐색 일정 (20%): AI 판단 없이 기간 안 무작위 시각에 보낸다. AI가 고르지 않은 순간의 응답도
 ///   배워야 모델이 자기 판단에만 맞춰 치우치지 않는다.
 enum Planner {
@@ -314,10 +314,12 @@ enum Planner {
     private static var deferred: DeferredDelivery?
     static let afterCloseDelay: TimeInterval = 60
 
+    /// 마감 30분 전까지는 기준을 그대로 쓰고, 마지막 30분에만 0.75배로 조금 낮춘다.
+    /// (12/3: 마감 2시간 전 기준이 0.19까지 내려가, 폰을 테이블에 둔 p 0.29 순간에 보낸 일이 있었다)
+    static let lastMinutes: TimeInterval = 30 * 60
+
     private static func theta(for reminder: Reminder, at now: Date) -> Double {
-        let total = max(reminder.deadline.timeIntervalSince(reminder.windowStart), 1)
-        let remaining = min(max(reminder.deadline.timeIntervalSince(now) / total, 0), 1)
-        return model.theta * (0.5 + 0.5 * remaining)
+        reminder.deadline.timeIntervalSince(now) > lastMinutes ? model.theta : model.theta * 0.75
     }
 
     /// 기다리는 일정을 마감 순으로 보고, 지금 p가 기준을 넘는 첫 일정을 보낸다.

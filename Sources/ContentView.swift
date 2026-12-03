@@ -22,6 +22,8 @@ struct ContentView: View {
         }
         .tint(.brand)
         .onReceive(timer) { _ in
+            // 앱이 백그라운드에서 잠깐 깨어날 때도 타이머가 울리므로, 화면에 떠 있을 때만 판단한다
+            guard UIApplication.shared.applicationState == .active else { return }
             Planner.wake(reason: "화면 30초")
         }
     }
@@ -490,7 +492,7 @@ struct AIView: View {
 
                 Section {
                     LabeledContent("지금 확인할 확률 p", value: store.lastP.map { String(format: "%.2f", $0) } ?? "-")
-                    LabeledContent("기준 θ (마감 가까우면 절반까지 낮춤)", value: String(format: "%.2f", model.theta))
+                    LabeledContent("기준 θ (마감 30분 전부터 0.75배)", value: String(format: "%.2f", model.theta))
                     if let t = store.lastEvaluated {
                         LabeledContent("마지막 판단", value: t.formatted(date: .omitted, time: .standard))
                     }
