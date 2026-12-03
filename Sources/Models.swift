@@ -54,6 +54,7 @@ struct Reminder: Codable, Identifiable {
     var exploreAt: Date? = nil
     var status: Status = .waiting
     var cooldownUntil: Date? = nil   // "지금은 곤란해요" 뒤 다시 판단하기까지 기다리는 시각
+    var plannedAt: Date? = nil       // 계기가 없을 때를 대비해 시간대별 처리율이 가장 높은 시각에 걸어 둔 예비 알림
 }
 
 enum DeliveryKind: String, Codable {
@@ -61,6 +62,7 @@ enum DeliveryKind: String, Codable {
     case explore    // 탐색용 무작위 시각
     case failsafe   // 마감 시각 안전장치
     case probe      // 사용자 학습 모드의 무작위 학습 알림 (일정과 무관)
+    case planned    // 계기가 없을 때를 대비한 예비 시각 (시간대별 처리율로 고름)
 
     var korean: String {
         switch self {
@@ -68,6 +70,7 @@ enum DeliveryKind: String, Codable {
         case .explore: return "탐색"
         case .failsafe: return "마감"
         case .probe: return "학습 알림"
+        case .planned: return "예비 시각"
         }
     }
 }
@@ -79,7 +82,7 @@ struct Probe: Codable, Identifiable {
     var delivered = false
 }
 
-/// 알림 한 번 전달 = 학습 샘플 하나. 60초 안에 확인하면 라벨 1.
+/// 알림 한 번 전달 = 학습 샘플 하나. 5분 안에 "지금 할게요"(또는 탭 후 "예")면 라벨 1.
 struct Sample: Codable, Identifiable {
     var id = UUID().uuidString
     var reminderId: String

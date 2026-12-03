@@ -8,6 +8,8 @@ extension Color {
 }
 
 struct ContentView: View {
+    @ObservedObject private var store = ReminderStore.shared
+
     var body: some View {
         TabView {
             CalendarView()
@@ -18,8 +20,20 @@ struct ContentView: View {
                 .tabItem { Label("설정·기록", systemImage: "gearshape") }
         }
         .tint(.brand)
+        .alert("지금 이 일을 처리할 수 있나요?", isPresented: Binding(
+            get: { store.askSampleId != nil },
+            set: { if !$0 && store.askSampleId != nil { Planner.answerAsk(false) } })) {
+            Button("예, 지금 할게요") { Planner.answerAsk(true) }
+            Button("나중에", role: .cancel) { Planner.answerAsk(false) }
+        } message: {
+            Text(askTitle)
+        }
     }
-}
+
+    private var askTitle: String {
+        guard let id = store.askSampleId, let s = store.samples.first(where: { $0.id == id }) else { return "" }
+        return "\(s.title) · 답에 따라 AI가 이런 순간을 배워요"
+    }
 
 // MARK: - 캘린더
 
@@ -319,7 +333,7 @@ struct ReminderRow: View {
         var text = "\(s.kind.korean) 전달 \(s.deliveredAt.formatted(date: .omitted, time: .shortened))"
         if let p = s.p { text += String(format: " · p %.2f", p) }
         if let r = s.response { text += " · \(r)" }
-        if let label = s.label { text += label == 1 ? " · 60초 내 확인" : " · 60초 내 확인 안 함" }
+        if let label = s.label { text += label == 1 ? " · 처리 가능" : " · 처리 못 함" }
         return text
     }
 }
@@ -483,7 +497,7 @@ struct AIView: View {
                 DemoSection()
 
                 Section {
-                    LabeledContent("지금 확인할 확률 p", value: store.lastP.map { String(format: "%.2f", $0) } ?? "-")
+                    LabeledContent("지금 처리할 수 있을 확률 p", value: store.lastP.map { String(format: "%.2f", $0) } ?? "-")
                     LabeledContent("기준 θ (마감 30분 전부터 0.75배)", value: String(format: "%.2f", model.theta))
                     if let t = store.lastEvaluated {
                         LabeledContent("마지막 판단", value: t.formatted(date: .omitted, time: .standard))
@@ -502,7 +516,7 @@ struct AIView: View {
                 } header: {
                     Text("실시간 학습")
                 } footer: {
-                    Text("알림을 60초 안에 확인하면 1, 아니면 0으로 그 순간의 상황을 바로 학습합니다. 일정의 20%는 AI 판단 없이 무작위 시각에 보내 AI가 고르지 않은 상황도 배웁니다.")
+                    Text("알림에서 5분 안에 '지금 할게요'를 누르면 1, '지금은 곤란해요'·무반응이면 0으로 그 순간을 바로 학습합니다. 화면을 봤는지가 아니라 지금 처리할 수 있었는지를 배워요. 일정의 20%는 AI 판단 없이 무작위 시각에 보내 AI가 고르지 않은 상황도 배웁니다.")
                 }
 
                 Section("시작 대비 가장 많이 바뀐 가중치") {
@@ -590,7 +604,7 @@ struct DemoSection: View {
                         Text(r.send ? "보냄: 지금이 좋은 때" : "보류: 지금은 보내지 않음").font(.headline)
                     }
                     Text(r.title).font(.subheadline)
-                    Text(String(format: "확인할 확률 %.0f%% %@ 기준 %.0f%%", r.p * 100, r.send ? "≥" : "<", r.theta * 100))
+                    Text(String(format: "처리할 수 있을 확률 %.0f%% %@ 기준 %.0f%%", r.p * 100, r.send ? "≥" : "<", r.theta * 100))
                         .font(.subheadline.monospacedDigit())
                     if !r.up.isEmpty {
                         Text("올린 이유: " + r.up.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)

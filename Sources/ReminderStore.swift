@@ -10,6 +10,8 @@ final class ReminderStore: ObservableObject {
     @Published var probes: [Probe] = []
     @Published var lastP: Double? = nil
     @Published var lastEvaluated: Date? = nil
+    /// 알림을 탭해 앱이 열렸을 때 "지금 처리할 수 있나요?"를 물을 샘플
+    @Published var askSampleId: String? = nil
 
     private struct Saved: Codable {
         var reminders: [Reminder]
@@ -65,6 +67,6 @@ final class ReminderStore: ObservableObject {
         let labeled = samples.filter { $0.label != nil }
         guard !labeled.isEmpty else { return "아직 없음" }
         let confirmed = labeled.filter { $0.label == 1 }.count
-        return "\(labeled.count)회 중 \(confirmed)회 60초 내 확인"
+        return "\(labeled.count)회 중 \(confirmed)회 \"지금 할게요\""
     }
 }

@@ -114,7 +114,7 @@ final class DemoRunner: ObservableObject {
 
         let content = UNMutableNotificationContent()
         content.title = result.send ? "[시연] 지금이 알림 보기 좋은 때예요" : "[시연] AI가 알림을 보류했어요"
-        var body = String(format: "%@ · 60초 안에 확인할 확률 %.0f%% %@ 기준 %.0f%%", title, p * 100, result.send ? "≥" : "<", theta * 100)
+        var body = String(format: "%@ · 지금 처리할 수 있을 확률 %.0f%% %@ 기준 %.0f%%", title, p * 100, result.send ? "≥" : "<", theta * 100)
         if let first = (result.send ? result.up : result.down).first {
             body += " · 가장 큰 이유: \(first)"
         }

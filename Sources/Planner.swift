@@ -15,7 +15,9 @@ enum Planner {
         return ids?.first ?? "com.gipum.righttime.refresh"
     }()
     static let exploreRate = 0.2
-    static let labelSeconds: TimeInterval = 60
+    /// 라벨은 "지금 처리할 수 있나"다. 이 시간 안에 '지금 할게요'(또는 탭 후 '예')면 1, 아니면 0.
+    /// 화면을 봤는지(60초 내 탭)는 화면이 켜진 순간이면 거의 늘 1이라 AI가 고를 게 없었다 (12/3 데이터).
+    static let labelSeconds: TimeInterval = 5 * 60
     static let sensorDelay: TimeInterval = 5 * 60   // 센서 기록이 조회 가능해질 때까지 기다리는 시간
     static let cooldown: TimeInterval = 15 * 60
     /// 일정을 넣은 직후에는 앱을 만지고 있어 확률이 높게 나오므로, 이만큼 지나야 보낸다
@@ -40,7 +42,7 @@ enum Planner {
     // MARK: - 알림 종류
 
     static func registerCategory() {
-        let confirm = UNNotificationAction(identifier: confirmAction, title: "확인했어요", options: [])
+        let confirm = UNNotificationAction(identifier: confirmAction, title: "지금 할게요", options: [])
         let later = UNNotificationAction(identifier: laterAction, title: "지금은 곤란해요", options: [])
         let category = UNNotificationCategory(identifier: categoryID, actions: [confirm, later],
                                               intentIdentifiers: [], options: [.customDismissAction])
@@ -61,7 +63,7 @@ enum Planner {
         let content = UNMutableNotificationContent()
         content.title = reminder.title
         // 알림 종류(AI·탐색·마감)를 문구로 드러내면 응답이 달라질 수 있어 모두 같은 문구를 쓴다
-        content.body = "마감 \(reminder.deadline.formatted(date: .omitted, time: .shortened))까지 할 일이에요."
+        content.body = "마감 \(reminder.deadline.formatted(date: .omitted, time: .shortened))까지 · 길게 눌러 '지금 할게요' 또는 '지금은 곤란해요'"
         content.sound = .default
         content.categoryIdentifier = categoryID
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)
@@ -96,13 +98,16 @@ enum Planner {
             LogStore.shared.add("일정 추가: \(title), AI가 시점 판단, 마감 안전장치 예약")
         }
         store.reminders.append(reminder)
+        if let ri = store.reminderIndex(reminder.id), !reminder.explore {
+            planBackup(ri)
+        }
         store.reminders.sort { $0.deadline < $1.deadline }
         store.save()
         wake(reason: "일정 추가", judge: false)
     }
 
     static func delete(_ reminderId: String) {
-        let all: [DeliveryKind] = [.policy, .explore, .failsafe]
+        let all: [DeliveryKind] = [.policy, .explore, .failsafe, .planned]
         cancel(reminderId, kinds: all)
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: all.map { notificationID(reminderId, $0) })
         store.reminders.removeAll { $0.id == reminderId }
@@ -111,7 +116,7 @@ enum Planner {
 
     static func markDone(_ reminderId: String) {
         guard let i = store.reminderIndex(reminderId) else { return }
-        cancel(reminderId, kinds: [.policy, .explore, .failsafe])
+        cancel(reminderId, kinds: [.policy, .explore, .failsafe, .planned])
         store.reminders[i].status = .done
         store.save()
     }
@@ -152,7 +157,7 @@ enum Planner {
               let si = ensureSample(reminderId: parsed.reminderId, kind: parsed.kind, deliveredAt: deliveredAt) else { return }
         let rid = parsed.reminderId
         let seconds = respondedAt.timeIntervalSince(store.samples[si].deliveredAt)
-        let positive = action == confirmAction || action == UNNotificationDefaultActionIdentifier
+        let positive = action == confirmAction
         let response: String
         switch action {
         case confirmAction: response = "확인"
@@ -162,20 +167,48 @@ enum Planner {
         }
         store.samples[si].respondedAt = respondedAt
         store.samples[si].response = response
+        LogStore.shared.add("응답 \(response): \(store.samples[si].title), 전달 후 \(Int(seconds))초")
+
+        // 그냥 탭하면 화면을 본 것일 뿐이라, 앱이 열리면 "지금 처리할 수 있나요?"를 물어 라벨을 정한다
+        if action == UNNotificationDefaultActionIdentifier {
+            if store.samples[si].label == nil && seconds <= labelSeconds {
+                store.askSampleId = store.samples[si].id
+            }
+            store.save()
+            return
+        }
         if store.samples[si].label == nil {
             store.samples[si].label = positive && seconds <= labelSeconds ? 1 : 0
         }
-        LogStore.shared.add("응답 \(response): \(store.samples[si].title), 전달 후 \(Int(seconds))초")
-
-        if let ri = store.reminderIndex(rid) {
-            if positive {
-                store.reminders[ri].status = .done
-                cancel(rid, kinds: [.failsafe, .explore])
-            } else {
-                requeue(ri)
-            }
-        }
+        finishReminder(rid, positive: positive)
         store.save()
+    }
+
+    private static func finishReminder(_ rid: String, positive: Bool) {
+        guard let ri = store.reminderIndex(rid) else { return }
+        if positive {
+            store.reminders[ri].status = .done
+            cancel(rid, kinds: [.failsafe, .explore, .planned])
+        } else {
+            requeue(ri)
+        }
+    }
+
+    /// 알림을 탭해 앱이 열린 뒤 "지금 처리할 수 있나요?"에 답했을 때
+    static func answerAsk(_ yes: Bool) {
+        guard let id = store.askSampleId, let si = store.samples.firstIndex(where: { $0.id == id }) else {
+            store.askSampleId = nil
+            return
+        }
+        store.askSampleId = nil
+        if store.samples[si].label == nil {
+            store.samples[si].label = yes ? 1 : 0
+        }
+        store.samples[si].response = yes ? "탭 후 지금 할게요" : "탭 후 나중에"
+        LogStore.shared.add("응답 \(store.samples[si].response ?? ""): \(store.samples[si].title)")
+        finishReminder(store.samples[si].reminderId, positive: yes)
+        store.save()
+        wake(reason: "처리 여부 응답", judge: false)
     }
 
     /// "지금은 곤란해요"나 지움: 15분 뒤부터 다시 AI가 판단하고, 마감 안전장치를 다시 건다.
@@ -188,7 +221,51 @@ enum Planner {
         store.reminders[ri].status = .waiting
         store.reminders[ri].explore = false
         store.reminders[ri].cooldownUntil = Date().addingTimeInterval(cooldown)
+        store.reminders[ri].plannedAt = nil
         schedule(store.reminders[ri], kind: .failsafe, at: reminder.deadline)
+        planBackup(ri)
+    }
+
+    // MARK: - 예비 시각 (계기가 없을 때)
+
+    /// 지금까지 응답으로 본 시간대별 처리율 (앞뒤 1시간 포함, 0.5를 2건분 섞어 표본이 적을 때 치우치지 않게)
+    static func hourlyRate() -> [Int: Double] {
+        let calendar = Calendar.current
+        let labeled = store.samples.compactMap { s -> (Int, Int)? in
+            guard let label = s.label else { return nil }
+            return (calendar.component(.hour, from: s.deliveredAt), label)
+        }
+        var rate: [Int: Double] = [:]
+        for h in 0..<24 {
+            let near = labeled.filter { abs($0.0 - h) <= 1 || abs($0.0 - h) == 23 }
+            rate[h] = (Double(near.reduce(0) { $0 + $1.1 }) + 1) / (Double(near.count) + 2)
+        }
+        return rate
+    }
+
+    /// 단축어 같은 계기가 끝까지 안 오면 쓰도록, 기간 안에서 처리율이 가장 높은 시각에 예비 알림을 걸어 둔다.
+    /// 그보다 먼저 AI가 좋은 순간을 찾으면 예비 알림은 취소된다.
+    private static func planBackup(_ ri: Int) {
+        let reminder = store.reminders[ri]
+        let now = Date()
+        let from = max(reminder.windowStart, now.addingTimeInterval(minDelayAfterAdd))
+        let to = reminder.deadline.addingTimeInterval(-lastMinutes)
+        guard from < to else { return }
+        let rate = hourlyRate()
+        let calendar = Calendar.current
+        var best: (Date, Double)?
+        var t = from
+        while t <= to {
+            let score = rate[calendar.component(.hour, from: t)] ?? 0.5
+            if best == nil || score > best!.1 { best = (t, score) }
+            t = t.addingTimeInterval(30 * 60)
+        }
+        guard let pick = best else { return }
+        let (at, score) = pick
+        store.reminders[ri].plannedAt = at
+        schedule(reminder, kind: .planned, at: at)
+        LogStore.shared.add(String(format: "예비 시각: %@ %@ (이 시간대 처리율 %.0f%%)", reminder.title,
+                                   at.formatted(date: .omitted, time: .shortened), score * 100))
     }
 
     // MARK: - 깨어날 때마다
@@ -241,6 +318,14 @@ enum Planner {
                 DispatchQueue.main.async {
                     let now = Date()
                     for reminder in store.reminders where reminder.status == .waiting {
+                        if let plannedAt = reminder.plannedAt, plannedAt <= now,
+                           !pendingIDs.contains(notificationID(reminder.id, .planned)) {
+                            let id = notificationID(reminder.id, .planned)
+                            ensureSample(reminderId: reminder.id, kind: .planned, deliveredAt: deliveredDates[id] ?? plannedAt)
+                            cancel(reminder.id, kinds: [.failsafe])
+                            LogStore.shared.add("예비 시각 알림 전달 확인: \(reminder.title)")
+                            continue
+                        }
                         let kind: DeliveryKind = reminder.explore ? .explore : .failsafe
                         let at = reminder.explore ? (reminder.exploreAt ?? reminder.deadline) : reminder.deadline
                         let id = notificationID(reminder.id, kind)
@@ -259,10 +344,11 @@ enum Planner {
         }
     }
 
-    /// 전달 후 60초가 지나도 확인이 없으면 라벨 0으로 정한다 (나중에 탭해도 라벨은 그대로).
+    /// 전달 후 5분이 지나도 "지금 할게요"가 없으면 라벨 0으로 정한다.
     private static func finalizeLabels() {
         let now = Date()
         for i in store.samples.indices where store.samples[i].label == nil
+            && store.samples[i].id != store.askSampleId
             && now.timeIntervalSince(store.samples[i].deliveredAt) > labelSeconds {
             store.samples[i].label = 0
         }
@@ -366,7 +452,8 @@ enum Planner {
                                       at time: Date, note: String) {
         guard let ri = store.reminderIndex(reminderId), store.reminders[ri].status == .waiting else { return }
         let reminder = store.reminders[ri]
-        cancel(reminderId, kinds: [.failsafe])
+        cancel(reminderId, kinds: [.failsafe, .planned])
+        store.reminders[ri].plannedAt = nil
         schedule(reminder, kind: .policy, at: time.addingTimeInterval(1))
         store.reminders[ri].status = .delivered
         store.samples.append(Sample(reminderId: reminderId, title: reminder.title, kind: .policy,
@@ -450,7 +537,7 @@ enum Planner {
     private static func scheduleProbe(_ probe: Probe) {
         let content = UNMutableNotificationContent()
         content.title = "RightTime 학습 알림"
-        content.body = "지금 알림을 보기 편한 때인지 배우는 중이에요. 확인했다면 눌러 주세요."
+        content.body = "지금 무언가 처리할 수 있는 상황인가요? 길게 눌러 '지금 할게요' 또는 '지금은 곤란해요'로 답해 주세요."
         content.sound = .default
         content.categoryIdentifier = categoryID
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, probe.at.timeIntervalSinceNow), repeats: false)

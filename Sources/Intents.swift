@@ -21,7 +21,7 @@ struct JudgeNowIntent: AppIntent {
             ContextCollector.shared.stopLiveAccelerometer()
         }
         let p = ReminderStore.shared.lastP.map { String(format: "%.0f%%", $0 * 100) } ?? "-"
-        return .result(dialog: "RightTime 판단 완료 (확인할 확률 \(p))")
+        return .result(dialog: "RightTime 판단 완료 (처리할 수 있을 확률 \(p))")
     }
 }
 
