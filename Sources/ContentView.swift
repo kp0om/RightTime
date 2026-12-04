@@ -558,6 +558,26 @@ struct DemoSection: View {
     var body: some View {
         Section {
             Button {
+                if demo.watching { demo.stopWatch("멈췄어요") } else { demo.startWatch() }
+            } label: {
+                if demo.watching {
+                    Label("지켜보는 중 · \(demo.watchRemaining)초 남음 (누르면 멈춤)", systemImage: "eye")
+                } else {
+                    Label("들어 올리면 알림 시연 시작", systemImage: "hand.raised.fill")
+                }
+            }
+            .disabled(demo.running)
+            if demo.watching || !demo.watchState.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(demo.watchState).font(.subheadline)
+                    if let p = demo.watchP {
+                        Text(String(format: "마지막 판단 p %.0f%% / 기준 %.0f%%", p * 100, OnlineModel.shared.theta * 100))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Button {
                 demo.startLive()
             } label: {
                 if demo.running {
@@ -566,7 +586,7 @@ struct DemoSection: View {
                     Label("20초 뒤 지금 상황으로 판단하기", systemImage: "play.circle.fill")
                 }
             }
-            .disabled(demo.running)
+            .disabled(demo.running || demo.watching)
 
             ForEach(DemoScenario.all) { scenario in
                 Button {
@@ -601,7 +621,7 @@ struct DemoSection: View {
         } header: {
             Text("발표 시연")
         } footer: {
-            Text("상황을 누르면 5초 뒤 결과가 알림으로 와요. 그 사이 화면을 잠그면 잠금 화면에서 보여 줄 수 있어요. 시연 결과는 학습에 쓰지 않아요.")
+            Text("들어 올림 시연: 시작을 누르고 폰을 테이블에 내려놓으면, 놓여 있는 동안은 울리지 않다가 들어 올리는 순간 AI가 판단해 알림을 보내요. 화면은 켜 둔 채로 두세요. 상황을 누르면 5초 뒤 결과가 알림으로 와요. 그 사이 화면을 잠그면 잠금 화면에서 보여 줄 수 있어요. 시연 결과는 학습에 쓰지 않아요.")
         }
     }
 }

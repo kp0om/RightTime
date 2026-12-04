@@ -60,6 +60,90 @@ final class DemoRunner: ObservableObject {
     @Published private(set) var last: Result?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
+    // MARK: 들어 올림 시연: 놓여 있는 동안은 울리지 않고, 들어 올리면 그때 판단한다
+    static let watchSeconds = 120
+    @Published private(set) var watching = false
+    @Published private(set) var watchRemaining = 0
+    @Published private(set) var watchState = ""
+    @Published private(set) var watchP: Double?
+    private var armed = false        // 한 번이라도 놓여 있는 것을 확인했는가
+    private var liftedTicks = 0      // 놓임이 풀린 채 이어진 초
+    private var deciding = false
+
+    /// 버튼을 누르고 폰을 테이블에 내려놓으면 감시를 시작한다. 놓여 있는 동안은 아무 알림도 보내지 않는다.
+    /// 들어 올리면 그 순간 센서로 p를 계산해 p ≥ θ면 알림을 보내고 끝, 낮으면 화면에만 보류를 띄우고 계속 본다.
+    /// 화면이 꺼지면 iOS가 앱을 30초 안팎 뒤 멈추므로, 감시 중에는 화면 자동 잠금을 끈다.
+    func startWatch() {
+        guard !watching, !running else { return }
+        watching = true
+        armed = false
+        liftedTicks = 0
+        deciding = false
+        watchP = nil
+        watchRemaining = Self.watchSeconds
+        watchState = "폰을 테이블에 내려놓으세요"
+        UIApplication.shared.isIdleTimerDisabled = true
+        ContextCollector.shared.startLiveAccelerometer()
+        LogStore.shared.add("발표 시연: 들어 올림 감시 시작")
+        watchTick()
+    }
+
+    func stopWatch(_ message: String? = nil) {
+        guard watching else { return }
+        watching = false
+        watchRemaining = 0
+        if let message { watchState = message }
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    private func watchTick() {
+        guard watching else { return }
+        if watchRemaining <= 0 {
+            stopWatch(armed ? "2분 동안 보낼 때가 없어 끝냈어요" : "놓인 상태를 확인하지 못해 끝냈어요")
+            return
+        }
+        let check = ContextCollector.shared.restingCheck()
+        if let check, check.resting {
+            armed = true
+            liftedTicks = 0
+            watchState = String(format: "놓여 있음 · 알림 안 보냄 (흔들림 %.4f)", check.jitter)
+        } else if armed, check != nil {
+            liftedTicks += 1
+            if liftedTicks >= 2 && !deciding {
+                decideLift()
+            } else if !deciding {
+                watchState = "들어 올림 감지"
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            self.watchRemaining -= 1
+            self.watchTick()
+        }
+    }
+
+    private func decideLift() {
+        deciding = true
+        let now = Date()
+        ContextCollector.shared.collect(before: now) { snapshot in
+            guard self.watching else { return }
+            let x = Features.vector(at: now, snapshot: snapshot, accelSeries: ContextCollector.shared.liveSeries())
+            let model = OnlineModel.shared
+            let p = model.predict(x)
+            self.watchP = p
+            if p >= model.theta {
+                self.report(title: "폰을 들어 올린 순간", x: x, delay: 1)
+                self.stopWatch(String(format: "들어 올림 → p %.0f%% ≥ 기준 %.0f%% → 알림 보냄", p * 100, model.theta * 100))
+            } else {
+                // 들긴 했지만 지금은 처리하기 어려워 보임: 울리지 않고 다시 놓일 때까지 기다린다
+                self.watchState = String(format: "들었지만 p %.0f%% < 기준 %.0f%% → 보류, 계속 지켜봐요", p * 100, model.theta * 100)
+                LogStore.shared.add(self.watchState)
+                self.armed = false
+                self.liftedTicks = 0
+                self.deciding = false
+            }
+        }
+    }
+
     /// 버튼을 누른 뒤 폰을 내려놓거나 들고 걸을 시간을 주고, 20초 뒤 그 순간의 센서로 판단한다.
     /// 잠그면 iOS가 백그라운드 시간을 30초 안팎만 주므로, 남은 시간이 모자라면 그 전에 판단한다.
     func startLive() {
