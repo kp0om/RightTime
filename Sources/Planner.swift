@@ -143,9 +143,6 @@ enum Planner {
         // 탐색 일정도 확인이 없으면 다시 판단하므로 마지막 알림은 늘 걸어 둔다
         schedule(reminder, kind: .failsafe, at: w.end)
         store.reminders.append(reminder)
-        if let ri = store.reminderIndex(reminder.id), !reminder.explore {
-            planBackup(ri)
-        }
         store.reminders.sort { $0.deadline < $1.deadline }
         store.save()
         wake(reason: "일정 추가", judge: false)
@@ -247,7 +244,6 @@ enum Planner {
                 store.reminders[ri].windowStart = min(morning, store.reminders[ri].deadline)
                 store.reminders[ri].cooldownUntil = nil
                 store.reminders[ri].plannedAt = nil
-                planBackup(ri)
                 LogStore.shared.add("전날 확인: \(store.reminders[ri].title), 당일 \(morning.formatted(date: .abbreviated, time: .shortened))부터 다시 판단")
                 return
             }
@@ -289,7 +285,6 @@ enum Planner {
         store.reminders[ri].cooldownUntil = Date().addingTimeInterval(cooldown)
         store.reminders[ri].plannedAt = nil
         schedule(store.reminders[ri], kind: .failsafe, at: reminder.deadline)
-        planBackup(ri)
     }
 
     // MARK: - 예비 시각 (계기가 없을 때)
@@ -335,6 +330,17 @@ enum Planner {
                                    at.formatted(date: .omitted, time: .shortened), score * 100))
     }
 
+    /// 예비 시각 알림은 v3.11에서 없앴다 (폰 상태를 안 보고 울리고, 여러 일정이 같은 시각에 몰렸다).
+    /// 이전 버전이 아직 울리지 않은 예비 알림을 걸어 두었다면 취소한다. 이미 울린 것은 기록을 위해 그대로 둔다.
+    private static func dropFutureBackups() {
+        let now = Date()
+        for i in store.reminders.indices {
+            guard let at = store.reminders[i].plannedAt, at > now else { continue }
+            cancel(store.reminders[i].id, kinds: [.planned])
+            store.reminders[i].plannedAt = nil
+        }
+    }
+
     // MARK: - 깨어날 때마다
 
     /// 앱 열림, 화면 타이머, 알림 응답, 백그라운드 갱신 때 부른다.
@@ -350,6 +356,7 @@ enum Planner {
             return
         }
         running = true
+        dropFutureBackups()
         ContextCollector.shared.startAccelerometerRecording()
 
         syncDeliveries {
