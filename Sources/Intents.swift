@@ -12,7 +12,7 @@ struct JudgeNowIntent: AppIntent {
     var trigger: String
 
     @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult {
         ContextCollector.shared.startLiveAccelerometer()
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             Planner.wake(reason: "단축어: \(trigger)") { done.resume() }
@@ -20,8 +20,8 @@ struct JudgeNowIntent: AppIntent {
         if UIApplication.shared.applicationState == .background {
             ContextCollector.shared.stopLiveAccelerometer()
         }
-        let p = ReminderStore.shared.lastP.map { String(format: "%.0f%%", $0 * 100) } ?? "-"
-        return .result(dialog: "RightTime 판단 완료 (처리할 수 있을 확률 \(p))")
+        // 앱을 열 때마다 뜨면 방해되므로 결과 문구 없이 조용히 끝낸다 (판단 결과는 AI 탭 판단 기록에 남는다)
+        return .result()
     }
 }
 
