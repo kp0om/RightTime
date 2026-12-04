@@ -7,7 +7,7 @@ import UserNotifications
 /// 사용자는 일정 시각만 넣는다. 판단 기간은 전날 오전 8시(그 뒤에 넣으면 넣은 때)부터 일정 30분 전(deadline)까지.
 /// - 일반 일정 (80%): 단축어 자동화·백그라운드 갱신·알림 버튼 응답으로 앱이 백그라운드에서 깨어날 때마다 지금 context로 확인 확률 p를 예측해 p ≥ θ면 바로 보낸다.
 ///   deadline 30분 전부터는 θ를 0.75배로 조금 낮추고, 끝까지 확인이 없으면 deadline에 마지막 알림(안전장치)이 나간다.
-/// - '지금은 곤란해요'·지움·5분 무응답이면 10분 쉬었다가 다시 판단한다. 하루 최대 3번, 밤 11시~아침 8시는 보내지 않는다 (마지막 알림은 예외).
+/// - 지움·5분 무응답이면 10분 쉬었다가 다시 판단한다. 하루 최대 3번, 밤 11시~아침 8시는 보내지 않는다 (마지막 알림은 예외).
 /// - 탐색 일정 (20%): AI 판단 없이 기간 안 무작위 시각에 보낸다. AI가 고르지 않은 순간의 응답도
 ///   배워야 모델이 자기 판단에만 맞춰 치우치지 않는다.
 enum Planner {
@@ -17,7 +17,7 @@ enum Planner {
         return ids?.first ?? "com.gipum.righttime.refresh"
     }()
     static let exploreRate = 0.2
-    /// 라벨은 "지금 처리할 수 있나"다. 이 시간 안에 '지금 할게요'(또는 탭 후 '예')면 1, 아니면 0.
+    /// 라벨은 "지금 처리할 수 있나"다. 이 시간 안에 확인(탭 또는 '확인' 버튼)이면 1, 아니면 0.
     /// 화면을 봤는지(60초 내 탭)는 화면이 켜진 순간이면 거의 늘 1이라 AI가 고를 게 없었다 (12/3 데이터).
     static let labelSeconds: TimeInterval = 5 * 60
     static let sensorDelay: TimeInterval = 5 * 60   // 센서 기록이 조회 가능해질 때까지 기다리는 시간
@@ -48,9 +48,9 @@ enum Planner {
     // MARK: - 알림 종류
 
     static func registerCategory() {
-        let confirm = UNNotificationAction(identifier: confirmAction, title: "지금 할게요", options: [])
-        let later = UNNotificationAction(identifier: laterAction, title: "지금은 곤란해요", options: [])
-        let category = UNNotificationCategory(identifier: categoryID, actions: [confirm, later],
+        // .foreground 옵션이 없는 동작은 앱을 화면에 띄우지 않고 백그라운드에서 처리된다
+        let confirm = UNNotificationAction(identifier: confirmAction, title: "확인", options: [])
+        let category = UNNotificationCategory(identifier: categoryID, actions: [confirm],
                                               intentIdentifiers: [], options: [.customDismissAction])
         UNUserNotificationCenter.current().setNotificationCategories([category])
     }
@@ -71,8 +71,8 @@ enum Planner {
         // 알림 종류(AI·탐색·마감)를 문구로 드러내면 응답이 달라질 수 있어 모두 같은 문구를 쓴다
         let f = Date.FormatStyle().month().day().hour().minute()
         content.body = reminder.eventAt == nil
-            ? "마감 \(reminder.deadline.formatted(date: .omitted, time: .shortened))까지 · 길게 눌러 '지금 할게요' 또는 '지금은 곤란해요'"
-            : "일정 \(reminder.eventTime.formatted(f)) · 길게 눌러 '지금 할게요' 또는 '지금은 곤란해요'"
+            ? "마감 \(reminder.deadline.formatted(date: .omitted, time: .shortened))까지 · 길게 눌러 '확인'을 누르면 앱이 열리지 않아요"
+            : "일정 \(reminder.eventTime.formatted(f)) · 길게 눌러 '확인'을 누르면 앱이 열리지 않아요"
         content.sound = .default
         content.categoryIdentifier = categoryID
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)
@@ -211,7 +211,9 @@ enum Planner {
               let si = ensureSample(reminderId: parsed.reminderId, kind: parsed.kind, deliveredAt: deliveredAt) else { return }
         let rid = parsed.reminderId
         let seconds = respondedAt.timeIntervalSince(store.samples[si].deliveredAt)
-        let positive = action == confirmAction
+        // 확인 버튼이나 본문 탭이면 확인, 지우면 미확인 (본문 탭은 iOS가 앱을 반드시 연다)
+        let tapped = action == UNNotificationDefaultActionIdentifier
+        let positive = action == confirmAction || tapped
         let response: String
         switch action {
         case confirmAction: response = "확인"
@@ -223,14 +225,8 @@ enum Planner {
         store.samples[si].response = response
         LogStore.shared.add("응답 \(response): \(store.samples[si].title), 전달 후 \(Int(seconds))초")
 
-        // 그냥 탭하면 화면을 본 것일 뿐이라, 앱이 열리면 "지금 처리할 수 있나요?"를 물어 라벨과 일정 처리를 정한다
-        // (5분이 지나 탭했으면 라벨은 이미 0이고, 답은 일정을 끝낼지 다시 판단할지에만 쓴다)
-        if action == UNNotificationDefaultActionIdentifier {
-            if parsed.kind != .probe || store.samples[si].label == nil {
-                store.askSampleId = store.samples[si].id
-            }
-            store.save()
-            return
+        if tapped {
+            store.confirmedTitle = store.samples[si].title
         }
         if store.samples[si].label == nil {
             store.samples[si].label = positive && seconds <= labelSeconds ? 1 : 0
@@ -279,7 +275,7 @@ enum Planner {
         wake(reason: "처리 여부 응답", judge: false)
     }
 
-    /// "지금은 곤란해요"·지움·5분 무응답: 10분 뒤부터 다시 AI가 판단하고, 마지막 알림을 다시 건다.
+    /// 지움·5분 무응답: 10분 뒤부터 다시 AI가 판단하고, 마지막 알림을 다시 건다.
     private static func requeue(_ ri: Int) {
         let reminder = store.reminders[ri]
         guard reminder.deadline.timeIntervalSinceNow > 2 * 60 else {
@@ -414,7 +410,7 @@ enum Planner {
         }
     }
 
-    /// 전달 후 5분이 지나도 "지금 할게요"가 없으면 라벨 0으로 정한다.
+    /// 전달 후 5분이 지나도 확인이 없으면 라벨 0으로 정한다.
     private static func finalizeLabels() {
         let now = Date()
         for i in store.samples.indices where store.samples[i].label == nil
@@ -642,7 +638,7 @@ enum Planner {
     private static func scheduleProbe(_ probe: Probe) {
         let content = UNMutableNotificationContent()
         content.title = "RightTime 학습 알림"
-        content.body = "지금 무언가 처리할 수 있는 상황인가요? 길게 눌러 '지금 할게요' 또는 '지금은 곤란해요'로 답해 주세요."
+        content.body = "알림을 봤다면 탭하거나, 길게 눌러 '확인'을 눌러 주세요 ('확인'은 앱이 열리지 않아요)."
         content.sound = .default
         content.categoryIdentifier = categoryID
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, probe.at.timeIntervalSinceNow), repeats: false)

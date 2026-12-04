@@ -20,19 +20,13 @@ struct ContentView: View {
                 .tabItem { Label("설정·기록", systemImage: "gearshape") }
         }
         .tint(.brand)
-        .alert("지금 이 일을 처리할 수 있나요?", isPresented: Binding(
-            get: { store.askSampleId != nil },
-            set: { _ in })) {  // 버튼이 답을 처리한다
-            Button("예, 지금 할게요") { Planner.answerAsk(true) }
-            Button("나중에", role: .cancel) { Planner.answerAsk(false) }
+        .alert("확인했어요", isPresented: Binding(
+            get: { store.confirmedTitle != nil },
+            set: { if !$0 { store.confirmedTitle = nil } })) {
+            Button("닫기", role: .cancel) { store.confirmedTitle = nil }
         } message: {
-            Text(askTitle)
+            Text(store.confirmedTitle ?? "")
         }
-    }
-
-    private var askTitle: String {
-        guard let id = store.askSampleId, let s = store.samples.first(where: { $0.id == id }) else { return "" }
-        return "\(s.title) · 답에 따라 AI가 이런 순간을 배워요"
     }
 }
 
@@ -499,7 +493,7 @@ struct AIView: View {
                 } header: {
                     Text("실시간 학습")
                 } footer: {
-                    Text("알림에서 5분 안에 '지금 할게요'를 누르면 1, '지금은 곤란해요'·무반응이면 0으로 그 순간을 바로 학습합니다. 화면을 봤는지가 아니라 지금 처리할 수 있었는지를 배워요. 일정의 20%는 AI 판단 없이 무작위 시각에 보내 AI가 고르지 않은 상황도 배웁니다.")
+                    Text("알림을 5분 안에 확인(탭 또는 '확인' 버튼)하면 1, 지우거나 답이 없으면 0으로 그 순간을 바로 학습합니다. 일정의 20%는 AI 판단 없이 무작위 시각에 보내 AI가 고르지 않은 상황도 배웁니다.")
                 }
 
                 Section("시작 대비 가장 많이 바뀐 가중치") {
